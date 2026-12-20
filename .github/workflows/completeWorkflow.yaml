@@ -1,0 +1,113 @@
+name: Complete CI/CD
+
+on:
+  push:
+    branches: [main]
+
+# Evita duas execuções em simultâneo na mesma branch
+concurrency:
+  group: complete-ci-cd
+  cancel-in-progress: false
+
+env:
+  # SUBSTITUIR pelos valores do projeto no SonarQube Cloud
+  SONAR_ORGANIZATION: O_TEU_ORGANIZATION_KEY
+  SONAR_PROJECT_KEY: O_TEU_PROJECT_KEY
+
+jobs:
+  build:
+    name: Build, testes, qualidade e imagem Docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # necessário para enviar o grafo de dependências
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # o Sonar precisa do histórico completo
+
+      - name: Instalar Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Verificar dependências
+        run: mvn -B dependency:resolve
+
+      - name: Enviar grafo de dependências (Dependabot)
+        uses: advanced-security/maven-dependency-submission-action@v4
+
+      - name: Compilar o projeto
+        run: mvn -B clean compile
+
+      - name: Executar testes unitários
+        run: mvn -B test
+
+      - name: Análise SonarQube Cloud e Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          mvn -B org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.host.url=https://sonarcloud.io
+          -Dsonar.organization=${{ env.SONAR_ORGANIZATION }}
+          -Dsonar.projectKey=${{ env.SONAR_PROJECT_KEY }}
+          -Dsonar.qualitygate.wait=true
+
+      - name: Gerar o jar
+        run: mvn -B package -DskipTests
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Construir imagem Docker e publicar no Docker Hub
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/battleship-game:latest
+
+  pages:
+    name: Atualizar documentação no GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Gerar Javadoc em docs/apidocs
+        run: >
+          mvn -B javadoc:javadoc
+          -DreportOutputDirectory=docs
+          -DdestDir=apidocs
+          -Dmaven.javadoc.failOnError=false
+
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
+
+      - name: Carregar a pasta docs
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Publicar no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
